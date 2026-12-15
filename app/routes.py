@@ -4,10 +4,17 @@ from flask import Blueprint, current_app, jsonify, request
 from app.db import get_db
 
 bp = Blueprint("api", __name__)
+
 PRIORITES = ("basse", "normale", "haute")
 
+
 def _to_dict(row):
-    return {"id": row["id"], "title": row["title"], "done": bool(row["done"]), "priority": row["priority"]}
+    return {
+        "id": row["id"],
+        "title": row["title"],
+        "done": bool(row["done"]),
+        "priorite": row["priority"],
+    }
 
 
 @bp.get("/health")
@@ -25,6 +32,8 @@ def list_tasks():
 def create_task():
     data = request.get_json(silent=True) or {}
     title = str(data.get("title", "")).strip()
+    if not title:
+        return jsonify(error="Le champ 'title' est obligatoire"), 400
     priorite = data.get("priorite", "normale")
     if priorite not in PRIORITES:
         return jsonify(error="Le champ 'priorite' doit valoir basse, normale ou haute"), 400

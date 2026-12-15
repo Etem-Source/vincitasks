@@ -9,6 +9,9 @@ Dépôt : https://github.com/Etem-Source/vincitasks
 - Durée du pipeline avant / après cache :
 - Difficultés rencontrées :
 
+test
+succeeded 1 minute ago in 9s
+
 ## Jour 2 – Build, versionnement et déploiement continu
 
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)

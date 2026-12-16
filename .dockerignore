@@ -1,0 +1,16 @@
+.git
+.github
+.venv
+tests
+docs
+*.db
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+.gitignore
+.dockerignore
+Dockerfile
+*.md
+requirements-dev.txt
+ruff.toml

@@ -44,11 +44,11 @@ jobs:
             APP_VERSION=${{ steps.meta.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          - id: ref
-            name: Référence immuable de l'image
-            env:
-              DIGEST: ${{ steps.build.outputs.digest }}
-            run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}@${DIGEST}" >> "$GITHUB_OUTPUT"
+      - id: ref
+        name: Référence immuable de l'image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}@${DIGEST}" >> "$GITHUB_OUTPUT"
   
   deploy-recette:
     name: Déploiement recette

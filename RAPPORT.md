@@ -9,8 +9,10 @@ Dépôt : https://github.com/Etem-Source/vincitasks
 - Durée du pipeline avant / après cache :
 - Difficultés rencontrées :
 
-test
+etape 8
+Notez dans le rapport : la durée totale du job et la durée de l'étape pip install
 succeeded 1 minute ago in 9s
+commande pip : 2s
 
 ## Jour 2 – Build, versionnement et déploiement continu
 

@@ -25,7 +25,9 @@ La revue par les Code Owners n'est pas obligatoire, car je suis le seul proprié
 
 ### 2. Preuve du refus de push direct
 
-Capture : https://imgur.com/a/hAZ1U6X
+Un push direct sur `main` est refusé avec l'erreur `GH013: Repository rule violations` : les changements doivent passer par une Pull Request.
+
+![Refus du push direct](docs/jour1/refus-push.png)
 
 ### 3. Pipeline mis en place
 

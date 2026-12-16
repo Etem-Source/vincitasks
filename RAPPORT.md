@@ -93,6 +93,107 @@ Les deux jobs de tests échouent, ils sont obligatoires (`Required`) et le bouto
 
 ## Jour 2 – Build, versionnement et déploiement continu
 
+### 1. Image Docker
+
+| Choix dans le Dockerfile | Raison |
+|---|---|
+| Construction multi-stage | Les dépendances sont installées dans une étape `build`. L'image finale ne copie que le résultat. |
+| `python:3.12-slim` | Image plus légère, avec moins de paquets inutiles. |
+| Utilisateur non root (UID 10001) | Limite les dégâts si l'application est compromise. |
+| `gunicorn` | Serveur prévu pour la production, contrairement au serveur de développement de Flask. |
+| `requirements.txt` copié avant le code | Si seul le code change, Docker réutilise la couche des dépendances. |
+| `HEALTHCHECK` sur `/health` | Docker sait si l'application répond, pas seulement si le conteneur tourne. |
+
+**Test local** : `/health` renvoie la bonne version et le conteneur tourne avec `uid=10001`.
+
+![Test local](docs/jour2/test-local.png)
+
+**Comparaison des tailles**
+
+| Image de base | Taille sur le disque | Taille compressée |
+|---|---|---|
+| `python:3.12` | 1,64 Go | 422 Mo |
+| `python:3.12-slim` | 196 Mo | 47,4 Mo |
+
+L'image `slim` est environ 8 fois plus légère. Elle se télécharge plus vite à chaque déploiement et réduit la surface d'attaque.
+
+![Tailles des images](docs/jour2/tailles-images.png)
+
+### 2. Publication sur GHCR
+
+Chaque fusion dans `main` publie une image avec un tag `sha-xxxxxxx`. Un tag Git `vX.Y.Z` ajoute le numéro de version. Le cache de build (`type=gha`) évite de reconstruire les couches qui n'ont pas changé.
+
+![Tags de l'image sur GHCR](docs/jour2/ghcr-tags.png)
+
+**Digest de l'image 1.0.0** : `sha256:fe9d0340853c561f65f14222d84a1ebae22f59bd56e7bc91aa6debc49bcf2615`
+
+![Digest de l'image 1.0.0](docs/jour2/ghcr-digest.png)
+
+**Tag et digest.** Un tag est un nom lisible, comme `1.0.0`, qui peut être déplacé vers une autre image. Un digest est l'empreinte du contenu de l'image : il désigne toujours exactement la même, c'est pourquoi le pipeline déploie par digest.
+
+### 3. Permissions des jobs
+
+| Job | Permissions | Raison |
+|---|---|---|
+| `image` | `contents: read`, `packages: write` | Lire le code et publier l'image |
+| `deploy-recette`, `deploy-production`, `rollback` | `contents: read`, `packages: read` | Lire les scripts et télécharger l'image |
+| `release` | `contents: write` | Créer la release |
+
+Aucun secret n'est écrit dans les workflows : la connexion à GHCR utilise `GITHUB_TOKEN`, un jeton temporaire fourni par GitHub à chaque exécution.
+
+### 4. Déploiement en recette puis en production
+
+La même image, désignée par son digest, passe en recette puis en production. Après chaque déploiement, un test de fumée vérifie que `/health` répond avec la version attendue. La production attend une approbation.
+
+Je suis seul sur le dépôt : je suis donc mon propre approbateur et `Prevent self-review` est désactivé. En équipe, il faudrait l'activer pour qu'une autre personne valide.
+
+![Attente d'approbation](docs/jour2/attente-approbation.png)
+
+![Approbation du déploiement](docs/jour2/approbation.png)
+
+![Résumé du déploiement](docs/jour2/resume-deploiement.png)
+
+### 5. Release v1.1.0
+
+La release est créée par le pipeline, après le déploiement en production.
+
+![Pipeline de la version 1.1.0](docs/jour2/pipeline-v1.1.0.png)
+
+![Release v1.1.0](docs/jour2/release-v1.1.0.png)
+
+**Pourquoi un incrément mineur ?** En versionnement sémantique, on augmente le numéro mineur quand on ajoute une fonctionnalité sans casser l'existant. C'est le cas du champ `priorite` : il est facultatif et vaut `normale` par défaut, donc un client qui ne l'envoie pas continue de fonctionner. Un correctif aurait donné 1.0.1, et une rupture de compatibilité 2.0.0.
+
+**Remarque.** Dans mon dépôt, `priorite` était déjà présent dans la 1.0.0, car j'ai créé ce tag après le Jour 1. Entre la 1.0.0 et la 1.1.0, les changements portent sur le déploiement continu, la release et le retour arrière (PR #14 et #15).
+
+### 6. Exercice d'incident : retour de la 1.1.0 à la 1.0.0
+
+| Mesure | Valeur |
+|---|---|
+| Heure de la décision | 14:34:54 |
+| Heure du test de fumée réussi | 14:35:45 |
+| Durée totale du workflow, attente comprise | 42 s |
+| dont exécution du job | 16 s |
+| dont attente, surtout l'approbation | environ 26 s |
+
+![Lancement du retour arrière](docs/jour2/rollback-lancement.png)
+
+![Attente d'approbation du retour arrière](docs/jour2/rollback-attente.png)
+
+![Retour arrière réussi](docs/jour2/rollback-succes.png)
+
+**Analyse.** Le retour arrière est rapide, car il ne reconstruit rien : il reprend une image déjà publiée et testée. Plus de la moitié du temps vient de l'attente, pas de la technique. Dans un cas réel, où l'approbateur n'est pas devant son écran, cette part serait bien plus longue.
+
+**Deux idées pour réduire ce temps**
+
+1. **Accélérer l'approbation** : désigner plusieurs approbateurs d'astreinte et les alerter automatiquement, ou dispenser d'approbation le retour vers une version déjà validée en production.
+2. **Automatiser le retour arrière** : redéployer la version précédente dès que le test de fumée ou la supervision détecte un problème, sans attendre une décision humaine.
+
+### 7. Difficultés rencontrées
+
+- **Production déployée sans approbation** : lors de la première exécution, l'approbation obligatoire n'était pas active sur l'environnement `production`. Après correction, j'ai relancé le pipeline et il s'est bien mis en attente.
+- **Erreur d'indentation dans `cd.yml`** : la CI était au vert alors que le fichier était invalide, car elle ne teste que le code Python. Ajouter un outil comme `actionlint` à la CI permettrait de la détecter.
+- **`/health` sans réponse au premier essai local** : la requête est partie avant que gunicorn soit prêt. C'est pour cela que le test de fumée fait plusieurs tentatives.
+
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
 ## Jour 4 – DAST, non-régression, performance du pipeline

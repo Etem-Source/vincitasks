@@ -262,6 +262,10 @@ J'ai ajouté cette seconde empreinte, et l'analyse complète passe désormais (v
 
 ![Commit du faux jeton refusé](docs/jour3/faux-jeton-refuse.png)
 
+**Au moment du push** : Secret Protection et Push protection sont actifs sur le dépôt (ils l'étaient déjà par défaut). GitHub peut ainsi bloquer un secret reconnu, même si le hook local a été contourné.
+
+![Secret Protection et Push protection activés](docs/jour3/push-protection.png)
+
 ### 5. Durcissement des workflows
 
 | Mesure | Risque couvert |
@@ -385,7 +389,7 @@ Il ne reste aucune vulnérabilité bloquante. `.trivyignore` contient donc une e
 
 | Règle | Contrôle automatisé | Où dans le pipeline | Preuve produite | Limite ou risque résiduel |
 |---|---|---|---|---|
-| **R1** Aucun secret | gitleaks | Hook pre-commit, job `Secrets` | Log du job, `gitleaks-results.sarif`, capture du commit refusé | Les anciens secrets restent dans l'historique. Le hook local peut être contourné. La révocation sous 24 h reste manuelle. |
+| **R1** Aucun secret | gitleaks, Push protection de GitHub | Hook pre-commit, push, job `Secrets` | Log du job, `gitleaks-results.sarif`, capture du commit refusé | Les anciens secrets restent dans l'historique. Le hook local peut être contourné. La révocation sous 24 h reste manuelle. |
 | **R2** Revue et approbation | **Partiellement couverte** : PR obligatoire, approbation de la production | Ruleset de `main`, environnement `production` | Historique des PR et des déploiements | Seul sur le dépôt, je suis auteur et approbateur : la règle de la personne distincte n'est pas respectée. *Proposition* : un second membre, 1 approbation obligatoire et `Prevent self-review`. |
 | **R3** Pas de faille haute ou critique corrigible | pip-audit, Trivy, Dependabot | Jobs `Dépendances` et `Image` | Logs, PR Dependabot | Une faille publiée après le déploiement n'est vue qu'au prochain scan (hebdomadaire). |
 | **R4** Analyse à chaque modification | Bandit (bloquant), Semgrep (rapport) | Jobs `Bandit` et `SAST` | Logs, onglet Code scanning | Semgrep n'est pas bloquant. *Proposition* : bloquer sur ses alertes de niveau Error. |

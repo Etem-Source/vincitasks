@@ -1,3 +1,4 @@
 # Secret de démonstration exposé dans le commit initial
 # Révoqué le 2026-12-17
 59dfe93e573c37291d34d8225351bc292a5bdd19:app/config.py:generic-api-key:10
+59dfe93e573c37291d34d8225351bc292a5bdd19:app/config.py:aws-access-token:9

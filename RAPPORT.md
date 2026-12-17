@@ -196,4 +196,212 @@ La release est créée par le pipeline, après le déploiement en production.
 
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
+### 1. Inventaire des secrets
+
+Outils lancés : `gitleaks git -v` (avec Docker) et `bandit -r app wsgi.py`.
+
+| Fichier et ligne | Règle gitleaks | Vrai secret ou faux positif ? | Justification |
+|---|---|---|---|
+| `app/config.py`, ligne 8 (`SECRET_KEY`) | aucune (bandit : B105) | Vrai secret | Clé de signature de l'application, écrite en clair. Facile à deviner, en plus. |
+| `app/config.py`, ligne 9 (`STORAGE_ACCESS_KEY_ID`) | `aws-access-token`, en CI seulement | Vrai secret | Identifiant au format AWS, qui forme une paire avec la ligne 10. |
+| `app/config.py`, ligne 10 (`STORAGE_SECRET_ACCESS_KEY`) | `generic-api-key` (bandit : B105) | Vrai secret | Clé aléatoire donnant accès au stockage. |
+
+Ces valeurs sont fictives, mais je les ai traitées comme de vrais secrets exposés, car le dépôt est public.
+
+![Résultat de gitleaks](docs/jour3/gitleaks-inventaire.png)
+
+![Alertes B105 de bandit](docs/jour3/bandit-b105.png)
+
+**Les deux outils trouvent-ils la même chose ?** Non.
+
+- **gitleaks** cherche des valeurs qui ressemblent à des clés (format, caractère aléatoire), dans tout l'historique Git.
+- **bandit** se fie surtout au nom des variables, et seulement dans le code Python actuel.
+
+**La version compte aussi.** Sur mon poste, la dernière version de gitleaks ignorait la ligne 9. La version 8.24.3 utilisée par la CI l'a signalée, car sa règle AWS est plus large. Aucun outil ne suffit donc à lui seul.
+
+### 2. Procédure de remédiation
+
+Si ces secrets étaient réels, l'équipe appliquerait cette procédure :
+
+1. **Révoquer immédiatement**, sous 24 h au plus (règle R1). Tant que le secret est valide, n'importe qui peut l'utiliser, même s'il a été retiré du code.
+2. **Prévenir** le RSSI, le responsable du service concerné et l'équipe. Si des données personnelles ont pu être consultées, prévenir aussi le DPO.
+3. **Créer un nouveau secret** avec des droits minimaux, stocké dans un gestionnaire de secrets, puis redéployer.
+4. **Chercher un usage frauduleux** : examiner les journaux d'accès entre la date du commit et la révocation (adresses IP, horaires et actions inhabituels).
+5. **Retirer le secret du code** et vérifier avec gitleaks.
+6. **Faire un retour d'expérience** et ajouter un contrôle automatique.
+
+**Faut-il réécrire l'historique Git ?**
+
+| Avantages | Risques | Ce que cela ne résout pas |
+|---|---|---|
+| Le secret n'apparaît plus dans le dépôt. | Il faut un push forcé, interdit sur `main`. Les identifiants des commits changent, ce qui perturbe les PR ouvertes et les copies locales. | Le secret reste dans les clones, les forks et les caches. Sur un dépôt public, il faut le considérer comme volé. |
+
+**Choix retenu** : révoquer et ne pas réécrire l'historique. Les empreintes des secrets révoqués sont déclarées dans `.gitleaksignore`.
+
+### 3. Secrets externalisés
+
+`app/config.py` lit maintenant les valeurs dans des variables d'environnement. `SECRET_KEY` est un secret de l'environnement GitHub `production`. Il est transmis au conteneur par `scripts/deploy.sh`, uniquement à l'étape de déploiement.
+
+### 4. gitleaks en CI et avant chaque commit
+
+**Le job échoue-t-il alors que les secrets sont retirés ?** Oui, dès que l'historique complet est analysé : le secret est toujours dans le premier commit.
+
+![gitleaks trouve encore le secret dans l'historique](docs/jour3/gitleaks-historique.png)
+
+Après l'ajout de l'empreinte dans `.gitleaksignore`, l'analyse locale passe :
+
+![gitleaks après déclaration de l'empreinte](docs/jour3/gitleaks-apres-ignore.png)
+
+Sur une PR, l'action gitleaks n'analyse que les commits de la PR. L'historique complet est analysé chaque lundi ou à la demande. C'est ce lancement manuel qui a révélé la clé de la ligne 9 :
+
+![Échec de gitleaks en CI sur l'historique complet](docs/jour3/gitleaks-ci-echec.png)
+
+J'ai ajouté cette seconde empreinte, et l'analyse complète passe désormais (voir partie 9).
+
+**Avant le commit** : un faux jeton `ghp_` est refusé par le hook pre-commit.
+
+![Commit du faux jeton refusé](docs/jour3/faux-jeton-refuse.png)
+
+### 5. Durcissement des workflows
+
+| Mesure | Risque couvert |
+|---|---|
+| `permissions: {}` par défaut, puis droits job par job | Un job compromis ne peut faire que ce qui lui est permis. |
+| `persist-credentials: false` | Le jeton GitHub ne reste pas sur la machine après le `checkout`. |
+| Toutes les actions épinglées par SHA | Un tag peut être déplacé vers du code malveillant, pas un SHA. |
+| Aucun `${{ github.event... }}` dans les `run:` | Évite l'injection de commandes, par exemple via un titre de PR. |
+| Dependabot chaque semaine, avec un délai de 7 jours | Les mises à jour sont proposées, sans adopter une version publiée la veille et peut-être piégée. |
+
+L'épinglage n'est pas théorique : en mars 2026, la plupart des tags de l'action Trivy ont été détournés vers un logiciel voleur d'identifiants (CVE-2026-33634).
+
+### 6. Pipeline de sécurité
+
+| Job | Outil | Bloquant |
+|---|---|---|
+| `Secrets (gitleaks)` | gitleaks | Oui |
+| `SAST (Semgrep)` | Semgrep, résultats dans Code scanning | Non |
+| `Bandit` | Bandit, à partir de la sévérité moyenne | Oui |
+| `Dépendances (pip-audit et Trivy)` | pip-audit et Trivy | Oui |
+| `Image (Trivy et SBOM)` | Trivy, et SBOM CycloneDX conservé 90 jours | Oui |
+
+![Contrôles obligatoires sur main](docs/jour3/checks-obligatoires.png)
+
+![SBOM archivé](docs/jour3/sbom.png)
+
+### 7. Problèmes détectés sur le code de départ
+
+Le pipeline échoue, comme attendu. J'ai fusionné cette PR avant de rendre les contrôles obligatoires, pour pouvoir les activer sur `main`.
+
+![Pipeline en échec sur le code de départ](docs/jour3/pr29-echec.png)
+
+**Dans le code**
+
+| Outil et règle | Fichier | Sévérité | Problème |
+|---|---|---|---|
+| Bandit B608, Semgrep `tainted-sql-string` | `app/routes.py`, ligne 69 | Moyenne (Semgrep : Error) | Injection SQL dans la recherche |
+| Bandit B506, Semgrep `avoid-pyyaml-load` | `app/routes.py`, ligne 77 | Moyenne (Semgrep : Error) | Import YAML permettant d'exécuter du code |
+| Bandit B104, Semgrep `avoid_app_run_with_bad_host` | `wsgi.py`, ligne 6 | Moyenne (Semgrep : Warning) | Serveur de développement ouvert sur toutes les interfaces |
+
+En relisant `wsgi.py`, j'ai aussi corrigé `debug=True` sur la même ligne, que ces deux outils n'ont pas signalé.
+
+**Dans les dépendances** (`requirements.txt`, pip-audit : 14 vulnérabilités distinctes)
+
+| Bibliothèque | Version | Identifiants | Corrigé à partir de |
+|---|---|---|---|
+| Werkzeug | 3.0.3 | PYSEC-2026-1860, 2044, 2045, 2046, 2320, 3417, 4312 | 3.1.9 |
+| Jinja2 | 3.1.4 | PYSEC-2026-1471, 1472, 1475 | 3.1.6 |
+| requests | 2.31.0 | PYSEC-2026-1872, 1873, 2275 | 2.33.0 |
+| Flask | 3.0.3 | PYSEC-2026-2151 | 3.1.3 |
+
+pip-audit n'affiche pas la sévérité. Trivy, limité aux failles hautes et critiques, n'a rien signalé sur ces fichiers : c'est pourquoi les deux outils se complètent.
+
+**Dans l'image** (Trivy : 11 signalements de sévérité haute, aucun critique)
+
+Ils viennent tous des paquets Debian de l'image de base, pas de mon code. Exemples : CVE-2026-136270 (`libc-bin`), CVE-2026-124709 (OpenSSL), CVE-2026-150246 (`passwd`).
+
+**Dans la configuration** (Semgrep : 11 avertissements)
+
+- 8 actions référencées par un tag au lieu d'un SHA
+- 3 entrées Dependabot sans délai d'attente (*cooldown*)
+
+<details>
+<summary>Captures des résultats détaillés</summary>
+
+![Bandit](docs/jour3/ci-bandit.png)
+
+![pip-audit](docs/jour3/ci-pip-audit.png)
+
+![Trivy sur l'image, début](docs/jour3/ci-trivy-image-1.png)
+
+![Trivy sur l'image, fin](docs/jour3/ci-trivy-image-2.png)
+
+![Alertes Semgrep, début](docs/jour3/semgrep-1.png)
+
+![Alertes Semgrep, fin](docs/jour3/semgrep-2.png)
+
+</details>
+
+### 8. Corrections et tests de non-régression
+
+J'ai écrit les tests d'abord (commit `61fec7b`), constaté leur échec, puis corrigé le code (commit `09420bc`).
+
+| Faille | Danger | Correction | Test |
+|---|---|---|---|
+| Injection SQL | Le texte recherché est exécuté comme du SQL et permet de lire toute la table. | Requête paramétrée avec `?` | `test_recherche_injection_sql` |
+| Import YAML | Un document piégé peut lancer des commandes sur le serveur. | `yaml.safe_load`, et réponse 400 si le document est refusé | `test_import_yaml_dangereux_refuse` |
+| Serveur de développement | `debug=True` peut permettre d'exécuter du code, et `0.0.0.0` l'expose au réseau. | Pas de debug, écoute sur `127.0.0.1` | `test_serveur_de_developpement` |
+
+Un quatrième test, `test_import_yaml_valide`, vérifie que l'import normal fonctionne toujours.
+
+**Avant correction : 3 échecs**
+
+![Tests en échec sur l'ancien code](docs/jour3/tests-avant.png)
+
+**Après correction : 12 tests réussis, plus aucune alerte Bandit**
+
+![Tests réussis sur le nouveau code](docs/jour3/tests-apres.png)
+
+![Bandit sans alerte](docs/jour3/bandit-apres.png)
+
+### 9. Mise à jour des dépendances et de l'image
+
+Flask 3.1.3, Werkzeug 3.1.9, Jinja2 3.1.6, PyYAML 6.0.4 et requests 2.34.2. Dans le Dockerfile, `apt-get upgrade` installe les correctifs des paquets Debian.
+
+![pip-audit sans vulnérabilité](docs/jour3/pip-audit-apres.png)
+
+**Résultat** : tous les contrôles passent sur la PR, l'analyse complète de `main` aussi, et les 14 alertes Semgrep sont fermées.
+
+![PR de correction au vert](docs/jour3/pr-securite-verte.png)
+
+![Analyse complète de main au vert](docs/jour3/scan-complet-vert.png)
+
+![Alertes Semgrep résolues](docs/jour3/semgrep-apres.png)
+
+### 10. Exception documentée
+
+Il ne reste aucune vulnérabilité bloquante. `.trivyignore` contient donc une exception **fictive**, pour montrer le format : identifiant, justification, validation et expiration au 2027-01-16, soit 30 jours (règle R8). Après cette date, Trivy n'en tient plus compte.
+
+### 11. Matrice de conformité PSSI
+
+| Règle | Contrôle automatisé | Où dans le pipeline | Preuve produite | Limite ou risque résiduel |
+|---|---|---|---|---|
+| **R1** Aucun secret | gitleaks | Hook pre-commit, job `Secrets` | Log du job, `gitleaks-results.sarif`, capture du commit refusé | Les anciens secrets restent dans l'historique. Le hook local peut être contourné. La révocation sous 24 h reste manuelle. |
+| **R2** Revue et approbation | **Partiellement couverte** : PR obligatoire, approbation de la production | Ruleset de `main`, environnement `production` | Historique des PR et des déploiements | Seul sur le dépôt, je suis auteur et approbateur : la règle de la personne distincte n'est pas respectée. *Proposition* : un second membre, 1 approbation obligatoire et `Prevent self-review`. |
+| **R3** Pas de faille haute ou critique corrigible | pip-audit, Trivy, Dependabot | Jobs `Dépendances` et `Image` | Logs, PR Dependabot | Une faille publiée après le déploiement n'est vue qu'au prochain scan (hebdomadaire). |
+| **R4** Analyse à chaque modification | Bandit (bloquant), Semgrep (rapport) | Jobs `Bandit` et `SAST` | Logs, onglet Code scanning | Semgrep n'est pas bloquant. *Proposition* : bloquer sur ses alertes de niveau Error. |
+| **R5** Image minimale, non root et analysée | **Partiellement couverte** : `python:3.12-slim`, UID 10001, Trivy | Dockerfile, job `Image` | Log Trivy | L'image analysée n'est pas celle qui est publiée : `cd.yml` la reconstruit, avec un cache qui peut garder d'anciens paquets. *Proposition* : lancer Trivy dans `cd.yml`, avant la publication. |
+| **R6** SBOM par version | **Partiellement couverte** : SBOM CycloneDX | Job `Image` | Artefact `sbom` (90 jours) | Généré sur les PR et sur `main`, pas sur les tags de version. *Proposition* : le générer dans `cd.yml` et le joindre à la release. |
+| **R7** Moindre privilège et coffre à secrets | `permissions: {}`, droits par job, secret d'environnement | Tous les workflows | Fichiers de workflow | Les droits ne sont pas vérifiés automatiquement. GitHub Secrets n'offre pas de rotation automatique. |
+| **R8** Dérogations limitées à 30 jours | Date `exp:` dans `.trivyignore` | Jobs `Dépendances` et `Image` | Fichier versionné, revu en PR | La durée de 30 jours et l'accord du RSSI ne sont pas contrôlés automatiquement. |
+| **R9** Tests dynamiques en recette | **Non couverte** | – | – | Seul un test de fumée vérifie la recette. *Proposition* : un scan DAST (OWASP ZAP) entre la recette et la production, prévu au Jour 4. |
+| **R10** Preuves conservées 90 jours | `retention-days: 90` pour le SBOM, rétention GitHub pour les logs | `security.yml`, réglages du dépôt | Artefacts et logs | Tout est supprimé ensuite. *Proposition* : exporter les preuves vers un stockage externe. |
+
+**Bilan** : R1, R3, R4, R7, R8 et R10 sont couvertes avec des limites, R2, R5 et R6 le sont partiellement, et R9 n'est pas encore couverte.
+
+### 12. Difficultés rencontrées
+
+- **Résultats différents entre mon poste et la CI** : les deux versions de gitleaks n'ont pas la même règle AWS. Il faut fixer les versions et croiser les outils.
+- **Erreurs dans les fichiers YAML** (`permissions` mal écrit, job mal aligné) : la CI ne les détecte pas. Un contrôle `actionlint` serait utile.
+- **Failles venant de l'image de base** : même avec un code corrigé, l'image restait vulnérable à cause des paquets Debian.
+
 ## Jour 4 – DAST, non-régression, performance du pipeline

@@ -1,13 +1,12 @@
 name: CI
-false
+
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
 
-permissions:
-  contents: {}
+permissions: {}
 
 concurrency:
   group: ci-${{ github.ref }}

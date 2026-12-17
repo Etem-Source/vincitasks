@@ -5,8 +5,7 @@ on:
     branches: [main]
     tags: ["v*.*.*"]
 
-permissions:
-  contents: {}
+permissions: {}
 
 jobs:
   image:

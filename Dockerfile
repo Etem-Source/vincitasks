@@ -8,6 +8,9 @@ RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 FROM python:3.12-slim
 WORKDIR /app
 
+# Correctifs de sécurité des paquets système
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
+
 # Utilisateur non root
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app
 

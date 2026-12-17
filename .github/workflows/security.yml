@@ -27,7 +27,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_ENABLE_COMMENTS: "false"
-     sast:
+
+  sast:
     name: SAST (Semgrep)
     runs-on: ubuntu-latest
     container:

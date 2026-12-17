@@ -92,6 +92,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Déploiement par digest
+        env:
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
         run: bash scripts/deploy.sh production "$IMAGE"
       - name: Test de fumée
         run: bash scripts/smoke-test.sh "$VERSION"
@@ -104,6 +106,7 @@ jobs:
             echo "- Commit : $GITHUB_SHA"
             echo "- Auteur : $GITHUB_ACTOR"
           } >> "$GITHUB_STEP_SUMMARY"
+    
 
           
   release:

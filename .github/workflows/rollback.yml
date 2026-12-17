@@ -37,6 +37,8 @@ jobs:
           fi
           echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
       - name: Déploiement
+        env:
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
         run: bash scripts/deploy.sh production "$IMAGE"
       - name: Test de fumée
         run: bash scripts/smoke-test.sh "$VERSION"

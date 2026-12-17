@@ -8,8 +8,7 @@ on:
         required: true
         type: string
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   rollback:
@@ -22,7 +21,9 @@ jobs:
     env:
       VERSION: ${{ inputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -37,6 +38,8 @@ jobs:
           fi
           echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
       - name: Déploiement
+        env:
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
         run: bash scripts/deploy.sh production "$IMAGE"
       - name: Test de fumée
         run: bash scripts/smoke-test.sh "$VERSION"

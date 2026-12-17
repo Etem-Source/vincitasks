@@ -1,0 +1,6 @@
+# EXCEPTION FICTIVE, pour montrer le format (règle R8 de la PSSI)
+# Identifiant    : CVE-2099-0001
+# Justification  : composant présent dans l'image mais jamais utilisé par l'application
+# Validé par     : RSSI (fictif), le 2026-12-17
+# Expiration     : 2027-01-16 (30 jours maximum)
+CVE-2099-0001 exp:2027-01-16

@@ -1,3 +1,5 @@
-10021	FAIL	(X-Content-Type-Options Header Missing)
-10038	WARN	(Content Security Policy (CSP) Header Not Set)
-10049	IGNORE	(Non-Storable Content)
+10021	FAIL	(X-Content-Type-Options Header Missing) - R3 : faille corrigeable, bloquante
+10038	FAIL	(Content Security Policy (CSP) Header Not Set) - R3 : CSP obligatoire pour l'API
+10049	IGNORE	(Non-Storable Content) - reponses en Cache-Control: no-store
+10063	WARN	(Permissions Policy Header Not Set) - risque faible pour une API JSON
+90004	WARN	(Cross-Origin-Resource-Policy Header Missing) - risque faible, corrige sans bloquer

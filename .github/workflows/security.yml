@@ -11,10 +11,15 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: securite-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   secrets:
     name: Secrets (gitleaks)
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
@@ -31,6 +36,7 @@ jobs:
   sast:
     name: SAST (Semgrep)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     container:
       image: semgrep/semgrep
     permissions:
@@ -48,6 +54,7 @@ jobs:
   bandit:
     name: Bandit
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
@@ -63,6 +70,7 @@ jobs:
   sca:
     name: Dépendances (pip-audit et Trivy)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -88,6 +96,7 @@ jobs:
   image:
     name: Image (Trivy et SBOM)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -117,6 +126,4 @@ jobs:
         with:
           name: sbom
           path: sbom.cdx.json
-          retention-days: 90       
-
-          
+          retention-days: 90

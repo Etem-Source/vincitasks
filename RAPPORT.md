@@ -1,7 +1,10 @@
 ﻿# Rapport de TP – CI/CD M1
 
 Nom(s) : Etem SUNGUR
-Dépôt : https://github.com/Etem-Source/vincitasks
+(-- TP 4 --)
+Nom(s) 2 : Ben YOUCEF https://github.com/Kisat0/
+Nom(s) 3 : Serunthi https://github.com/serunthiS
+(-- TP 4 --)
 
 ## Jour 1 – Contrôle des changements et premier pipeline
 

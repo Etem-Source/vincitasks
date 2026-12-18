@@ -1,4 +1,4 @@
-# Rapport de TP – CI/CD M1
+﻿# Rapport de TP – CI/CD M1
 
 Nom(s) : Etem SUNGUR
 Dépôt : https://github.com/Etem-Source/vincitasks
@@ -397,7 +397,7 @@ Il ne reste aucune vulnérabilité bloquante. `.trivyignore` contient donc une e
 | **R6** SBOM par version | **Partiellement couverte** : SBOM CycloneDX | Job `Image` | Artefact `sbom` (90 jours) | Généré sur les PR et sur `main`, pas sur les tags de version. *Proposition* : le générer dans `cd.yml` et le joindre à la release. |
 | **R7** Moindre privilège et coffre à secrets | `permissions: {}`, droits par job, secret d'environnement | Tous les workflows | Fichiers de workflow | Les droits ne sont pas vérifiés automatiquement. GitHub Secrets n'offre pas de rotation automatique. |
 | **R8** Dérogations limitées à 30 jours | Date `exp:` dans `.trivyignore` | Jobs `Dépendances` et `Image` | Fichier versionné, revu en PR | La durée de 30 jours et l'accord du RSSI ne sont pas contrôlés automatiquement. |
-| **R9** Tests dynamiques en recette | **Non couverte** | – | – | Seul un test de fumée vérifie la recette. *Proposition* : un scan DAST (OWASP ZAP) entre la recette et la production, prévu au Jour 4. |
+| **R9** Tests dynamiques en recette | **Non couverte au Jour 3** (voir la mise à jour au Jour 4) | – | – | Seul un test de fumée vérifie la recette. *Proposition* : un scan DAST (OWASP ZAP) entre la recette et la production, prévu au Jour 4. |
 | **R10** Preuves conservées 90 jours | `retention-days: 90` pour le SBOM, rétention GitHub pour les logs | `security.yml`, réglages du dépôt | Artefacts et logs | Tout est supprimé ensuite. *Proposition* : exporter les preuves vers un stockage externe. |
 
 **Bilan** : R1, R3, R4, R7, R8 et R10 sont couvertes avec des limites, R2, R5 et R6 le sont partiellement, et R9 n'est pas encore couverte.
@@ -409,3 +409,172 @@ Il ne reste aucune vulnérabilité bloquante. `.trivyignore` contient donc une e
 - **Failles venant de l'image de base** : même avec un code corrigé, l'image restait vulnérable à cause des paquets Debian.
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
+
+### 1. DAST avec OWASP ZAP
+
+Le workflow `dast.yml` se lance après chaque CD réussi (`workflow_run`), ou à la main. Il construit et démarre l'application sur le runner (recette simulée), crée une tâche de test, lance le scan ZAP *baseline*, puis archive les rapports HTML et JSON 90 jours (règle R10).
+
+Si le CD n'a pas réussi, le job est ignoré : c'est ce qui s'est passé pour DAST #2 et #4, déclenchés par des CD annulés.
+
+**Premier scan** : 1 alerte FAIL et 3 WARN, le job échoue.
+
+![Scan ZAP en échec](docs/jour4/zap-avant-job.png)
+
+![Alertes du premier scan](docs/jour4/zap-avant-log.png)
+
+**Décisions dans `zap-rules.tsv`**
+
+| Alerte ZAP | Règle | Décision | Justification |
+|---|---|---|---|
+| X-Content-Type-Options manquant | 10021 | FAIL | Sans `nosniff`, un navigateur peut interpréter une réponse JSON comme du HTML ou du script. Faille facile à corriger : la règle R3 interdit de livrer une faille corrigeable. |
+| Content Security Policy absente | 10038 | FAIL (au lieu de WARN) | Pour une API qui ne renvoie que du JSON, `default-src 'none'` ne casse rien et bloque tout contenu actif. Gratuit à corriger, donc bloquant. |
+| Permissions-Policy absente | 10063 | WARN | Concerne surtout les pages HTML (caméra, micro). Risque faible pour une API JSON : corrigé, sans bloquer. |
+| Cross-Origin-Resource-Policy absente | 90004 | WARN | Empêche un autre site de lire les réponses. Risque faible ici : corrigé, sans bloquer. |
+| Contenu stockable en cache | 10049 | IGNORE | Les réponses sont en `Cache-Control: no-store` après correction. |
+
+### 2. Corrections et test de non-régression
+
+Une fonction `@app.after_request` dans `app/__init__.py` ajoute à toutes les réponses : `X-Content-Type-Options`, `Content-Security-Policy`, `Cache-Control`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy` et `Cross-Origin-Resource-Policy`.
+
+`tests/test_en_tetes.py` vérifie ces en-têtes sur 5 routes, dont une route inexistante (erreur 404). Sans la correction, les 5 tests échouent ; avec, ils passent.
+
+**Après correction** : `FAIL-NEW: 0`, et le job réussit.
+
+![Scan ZAP réussi après correction](docs/jour4/zap-apres-log.png)
+
+Il reste un avertissement accepté : 10055 (directive CSP sans valeur de repli), relevé sur des pages 404 qui n'existent pas dans l'API. Risque faible, il ne bloque pas.
+
+### 3. IAST pédagogique
+
+**Fonctionnement**
+1. **Puits instrumenté** : la connexion SQL est remplacée par une sonde qui observe chaque appel à `execute()`.
+2. **Marqueur** : le test envoie une valeur reconnaissable, `ZZTAINTZZ`, dans les entrées (titre, recherche, import).
+3. **Flux** : si ce marqueur apparaît dans le *texte* de la requête SQL, l'entrée y a été collée sans paramétrage.
+4. Dans une requête paramétrée, il reste dans les paramètres, et la sonde ne voit rien.
+5. Sur le code de départ, seule la recherche échoue : c'est l'injection SQL corrigée au Jour 3.
+
+**Sur le code de départ (commit `59dfe93`) : 1 échec.** La requête fautive est visible : `WHERE title LIKE '%ZZTAINTZZ%'`.
+
+![Test IAST en échec sur le code de départ](docs/jour4/iast-avant.png)
+
+**Sur le code corrigé : 3 réussites.**
+
+![Test IAST réussi sur le code corrigé](docs/jour4/iast-apres.png)
+
+**Ce que ce test ne peut pas détecter**
+- **L'import YAML dangereux** : le danger est dans `yaml.load`, pas dans une requête SQL. Le marqueur arrive bien en paramètre, donc le test passait alors que la faille existait.
+- **La configuration** : `debug=True`, l'écoute sur `0.0.0.0` et les en-têtes manquants ne passent par aucune requête SQL.
+- **Les secrets** dans le code et les **dépendances vulnérables**.
+- **Le code non exercé** : seules 3 routes sont appelées, et seul `execute()` est instrumenté.
+
+C'est la limite de l'IAST : il ne voit que le code exercé par les tests, et seulement les points sensibles instrumentés. D'où l'intérêt de le combiner au SAST, au DAST et à la SCA.
+
+### 4. Performance du pipeline
+
+| Workflow | Durée avant | Optimisation | Durée après |
+|---|---|---|---|
+| CI | 55 s | `timeout-minutes` sur chaque job (`concurrency` existait déjà) | 41 s (CI #77) |
+| Sécurité | 51 s | `concurrency` sur les PR, `timeout-minutes` sur chaque job | 47 s |
+| CD | 1 min 43 s | aucune | 1 min 32 s |
+| DAST | 1 min 41 s | `concurrency` et `timeout-minutes`, présents dès sa création | 1 min 34 s |
+
+Pour le CI « après », je prends le CI #77 (sur une PR), car le CI #70 sur `main` est resté bloqué puis a été annulé.
+
+**Analyse.** Les écarts de quelques secondes viennent surtout des variations entre les machines de GitHub, pas des optimisations. Leur vrai gain est ailleurs :
+- **`concurrency`** : un nouveau push sur une PR annule les exécutions devenues inutiles. Lors du test, Sécurité #49 et CI #76 ont été arrêtés après 28 s et 13 s, ce qui a libéré les runners. Sur `main`, rien n'est annulé, pour toujours garder un scan complet.
+- **`timeout-minutes`** : un job bloqué s'arrête de lui-même au lieu de tourner jusqu'à 6 heures. Le CI #70, resté bloqué 5 min 34 s malgré trois annulations, montre que ce risque est réel.
+
+**Pourquoi pas `paths-ignore` ?** Les checks de CI et de Sécurité sont obligatoires sur `main`. Une PR qui ne modifie que la documentation ne les déclencherait pas, et ne pourrait donc jamais être fusionnée.
+
+![Durées avant optimisation](docs/jour4/durees-avant.png)
+
+![Exécutions annulées par concurrency](docs/jour4/concurrency-annulation.png)
+
+<details>
+<summary>Captures des durées après optimisation</summary>
+
+![Durées après optimisation](docs/jour4/durees-apres-1.png)
+
+![Durées après optimisation, suite](docs/jour4/durees-apres-2.png)
+
+</details>
+
+### 5. Indicateurs DORA et SLO
+
+Sortie de `python scripts/dora.py --jours 7` :
+
+```
+=== Indicateurs DORA sur 7 jours ===
+Fréquence de déploiement : 12, soit 1.71 par jour
+Délai de mise en production : médiane 4.6 min
+Taux d'échec des changements : 29 % (2 rollback(s))
+Temps de restauration (rollback) : médiane 0.7 min
+
+=== Performance de la CI (79 exécutions) ===
+Durée médiane : 0.6 min, p95 : 1.1 min
+Taux de succès : 90 %
+SLO 95 % des CI < 10 min : respecté
+```
+
+**Critique des hypothèses**
+
+| Indicateur | Hypothèse du script | Pourquoi ce n'est pas réaliste ici |
+|---|---|---|
+| Fréquence (1,71 par jour) | Un déploiement = un CD réussi | Chaque fusion compte, même un rapport en Markdown, et une relance (*Re-run*) compte deux fois. On compte des exécutions, pas des mises en production utiles. |
+| Délai (4,6 min) | Date du commit → fin du CD | Pour une fusion, le commit est créé au moment de la fusion. Le temps de développement et de revue de la PR n'est pas compté : le délai réel est sous-estimé. |
+| Taux d'échec (29 %) | Un échec = un CD en échec ou un rollback | Mes 2 exécutions de rollback étaient des exercices, pas des incidents. Et un CD en échec signifie que le changement n'a pas été livré : ce n'est pas un échec en production au sens de DORA. À l'inverse, un bug découvert en production sans rollback ne serait pas compté. Les rollbacks sont aussi ajoutés au numérateur sans l'être au dénominateur. |
+| Restauration (0,7 min) | Durée du workflow de rollback | La détection et la décision ne sont pas comptées. Lors de l'exercice du Jour 2, 51 s se sont écoulées entre la décision et le test réussi, dont une bonne part d'attente d'approbation. |
+| Taux de succès de la CI (90 %) | Tout ce qui n'est pas un succès est un échec | Il inclut des échecs **volontaires** (test cassé du Jour 1) et des exécutions **annulées** par `concurrency`, qui ne sont pas des défaillances. |
+
+**Pour une vraie équipe**
+- Compter un déploiement à partir des déploiements réellement faits en production (API Deployments de GitHub), et non des exécutions du workflow.
+- Mesurer le délai depuis le **premier commit** de la PR.
+- Relier les échecs aux **incidents réels** (outil de supervision ou d'astreinte), et exclure les exercices.
+- Mesurer la restauration depuis le **début de l'incident**, détection comprise.
+- Calculer sur au moins 90 jours, avec plusieurs personnes : 7 jours d'un projet seul ne sont pas représentatifs.
+
+**SLO du pipeline** : 95 % des CI en moins de 10 minutes, respecté largement (p95 = 1,1 min). Le taux de succès hors échecs légitimes n'est pas calculé par le script, car il ne distingue pas les échecs volontaires.
+
+### 6. Analyse de cause d'un échec
+
+**1. Symptôme**
+
+Workflow **Sécurité #14**, lancé à la main sur `main` (17 décembre). Job **Secrets (gitleaks)**, étape gitleaks : « Gitleaks detected secrets », règle `aws-access-token`, commit `59dfe93`, fichier `app/config.py`, ligne 9.
+
+![Échec de gitleaks sur l'historique complet](docs/jour3/gitleaks-ci-echec.png)
+
+Le même jour, sur mon poste, `gitleaks git -v` affichait `no leaks found`.
+
+**2. Composant défaillant**
+
+**Outil et configuration** : pas le code actuel. Le secret avait déjà été retiré du code.
+
+**3. Les cinq pourquoi**
+
+1. *Pourquoi le job a-t-il échoué ?* Parce que gitleaks a trouvé une clé au format AWS dans l'historique.
+2. *Pourquoi la trouvait-il alors qu'elle n'était plus dans le code ?* Parce que le scan complet lit tout l'historique Git, et que la clé est restée dans le premier commit.
+3. *Pourquoi n'était-elle pas déclarée comme révoquée dans `.gitleaksignore` ?* Parce que mon analyse locale ne l'avait pas détectée, donc je n'avais déclaré que la clé de la ligne 10.
+4. *Pourquoi l'analyse locale ne l'a-t-elle pas détectée ?* Parce que j'utilisais la dernière version de gitleaks (image Docker `latest`), alors que l'action GitHub utilisait la 8.24.3. Leurs règles AWS diffèrent : la plus récente ignore les clés contenant `0` ou `1`, comme la clé fictive de la ligne 9.
+5. *Pourquoi deux versions différentes ?* **Cause principale** : la version de gitleaks n'était pas fixée de façon identique sur le poste et dans la CI. Une image `latest` change sans prévenir.
+
+**4. Correction et contrôle ajouté**
+
+- **Correction** : j'ai traité la clé de la ligne 9 comme un secret exposé (révocation, selon la procédure du Jour 3) et ajouté son empreinte dans `.gitleaksignore`. Le scan complet est revenu au vert (Sécurité #25).
+- **Contrôle ajouté** : le hook pre-commit utilise une version fixée (`v8.30.1`), et le scan complet de l'historique tourne chaque semaine et à la demande, ce qui a permis de détecter l'écart.
+- **À faire** : utiliser la même version partout, en remplaçant `latest` par une version précise dans la commande Docker, et aligner la version de l'action GitHub sur celle du hook.
+
+### 7. Mise à jour de la matrice PSSI
+
+La règle **R9** (tests dynamiques en recette) est désormais **partiellement couverte** :
+- **Contrôle** : scan ZAP *baseline*, avec des règles FAIL, WARN ou IGNORE justifiées.
+- **Preuve** : rapports HTML et JSON archivés 90 jours.
+- **Limite** : comme demandé dans le TP, le DAST tourne **après** le workflow CD, donc après la production approuvée. Il ne bloque pas une mise en production, il la signale. *Proposition* : lancer ZAP dans `cd.yml`, entre `deploy-recette` et `deploy-production`, pour qu'un échec empêche la production. Le *full scan* (attaques actives) pourrait aussi être planifié la nuit en recette.
+
+**Nouveau bilan** : R1, R3, R4, R7, R8 et R10 sont couvertes avec des limites, et R2, R5, R6 et R9 le sont partiellement.
+
+### 8. Difficultés rencontrées
+
+- **Approbation de production impossible** : le bouton *Review deployments* n'apparaissait plus après la modification des approbateurs pendant une exécution. Annuler puis relancer le CD a corrigé le problème.
+- **Exécution bloquée** : le CI #70 est resté en cours malgré trois annulations, d'où l'intérêt de `timeout-minutes`.
+- **File d'attente des runners** : avec les PR Dependabot, les checks ont parfois attendu plusieurs minutes avant de démarrer.
+- **Fichier de règles ZAP** : le format exige de vraies tabulations, qu'un copier-coller remplace souvent par des espaces.
